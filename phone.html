@@ -161,6 +161,23 @@ const CARD_PLACES = [
   DEST.find(d=>d.name==='St. George, UT')
 ];
 
+const NWS_FORECAST = {
+  'Mountain Home, ID': 'https://api.weather.gov/gridpoints/BOI/147,61/forecast',
+  'Burley, ID': 'https://api.weather.gov/gridpoints/PIH/60,39/forecast',
+  'Idaho Falls, ID': 'https://api.weather.gov/gridpoints/PIH/124,74/forecast',
+  'Dubois, ID': 'https://api.weather.gov/gridpoints/PIH/122,107/forecast',
+  'Lima, MT': 'https://api.weather.gov/gridpoints/TFX/39,16/forecast',
+  'Rock Springs, WY': 'https://api.weather.gov/gridpoints/RIW/84,46/forecast',
+  'Wamsutter, WY': 'https://api.weather.gov/gridpoints/RIW/127,46/forecast',
+  'Rawlins, WY': 'https://api.weather.gov/gridpoints/CYS/29,50/forecast',
+  'Grand Junction, CO': 'https://api.weather.gov/gridpoints/GJT/95,102/forecast',
+  'Dove Creek, CO': 'https://api.weather.gov/gridpoints/GJT/77,45/forecast',
+  'Beaver, UT': 'https://api.weather.gov/gridpoints/SLC/60,67/forecast',
+  'St. George, UT': 'https://api.weather.gov/gridpoints/SLC/20,20/forecast',
+  'Carlin, NV': 'https://api.weather.gov/gridpoints/LKN/110,128/forecast',
+  'Salt Lake City, UT': 'https://api.weather.gov/gridpoints/SLC/95,176/forecast'
+};
+
 let map, radarFrames = [], radarLayers = [], radarTimer = null, radarIdx = 0;
 let LAST_ETA = [], LAST_WX = [];
 
@@ -285,25 +302,41 @@ function codeFromText(t) {
 }
 
 async function nwsForecast(p) {
-  try {
-    const pt = await fetchT(`https://api.weather.gov/points/${p.lat.toFixed(4)},${p.lon.toFixed(4)}`, 8000, { Accept: 'application/geo+json' });
-    if (!pt?.properties?.forecast) return null;
-    const fc = await fetchT(pt.properties.forecast, 8000, { Accept: 'application/geo+json' });
-    const periods = (fc?.properties?.periods || []).filter(x => x.isDaytime).slice(0, 4);
-    const now = periods[0] || {};
-    const spd = now.windSpeed ? Math.max(...(String(now.windSpeed).match(/\d+/g) || ['0']).map(Number)) : 0;
-    let gst = spd;
-    const gm = String(now.detailedForecast || '').match(/gusts?(?: as high as| up to| to)?\s*(\d+)/i);
-    if (gm) gst = Math.max(gst, Number(gm[1]));
-    return {
-      temp: now.temperature, cond: now.shortForecast || '—', short: codeFromText(now.shortForecast),
-      wind: spd, gust: gst,
-      periods: periods.map(x => ({
-        d: new Date(x.startTime).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'America/Denver' }),
-        temp: x.temperature, cond: codeFromText(x.shortForecast)
-      }))
-    };
-  } catch (e) { return null; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      let fc = null;
+      const pt = await fetchT(`https://api.weather.gov/points/${p.lat.toFixed(4)},${p.lon.toFixed(4)}`, 8000, { Accept: 'application/geo+json' });
+      if (pt?.properties?.forecast) {
+        fc = await fetchT(pt.properties.forecast, 8000, { Accept: 'application/geo+json' });
+      }
+      if (!fc?.properties?.periods?.length) {
+        const fallback = NWS_FORECAST[p.name];
+        if (fallback) fc = await fetchT(fallback, 8000, { Accept: 'application/geo+json' });
+      }
+      const all = fc?.properties?.periods || [];
+      if (!all.length) throw new Error('no periods');
+      const periods = all.filter(x => x.isDaytime).slice(0, 4);
+      const days = periods.length ? periods : all.slice(0, 4);
+      const now = (all[0] && all[0].temperature != null) ? all[0] : (days[0] || {});
+      if (now.temperature == null) throw new Error('no temp');
+      const spd = now.windSpeed ? Math.max(...(String(now.windSpeed).match(/\d+/g) || ['0']).map(Number)) : 0;
+      let gst = spd;
+      const gm = String(now.detailedForecast || '').match(/gusts?(?: as high as| up to| to)?\s*(\d+)/i);
+      if (gm) gst = Math.max(gst, Number(gm[1]));
+      return {
+        temp: now.temperature, cond: now.shortForecast || '—', short: codeFromText(now.shortForecast),
+        wind: spd, gust: gst,
+        periods: days.map(x => ({
+          d: new Date(x.startTime).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'America/Denver' }),
+          temp: x.temperature, cond: codeFromText(x.shortForecast)
+        }))
+      };
+    } catch (e) {
+      if (attempt === 2) return null;
+      await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+  return null;
 }
 
 async function loadWeather() {

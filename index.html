@@ -359,6 +359,23 @@ const CARD_PLACES = [
   DEST.find(d=>d.name==='St. George, UT')
 ];
 
+const NWS_FORECAST = {
+  'Mountain Home, ID': 'https://api.weather.gov/gridpoints/BOI/147,61/forecast',
+  'Burley, ID': 'https://api.weather.gov/gridpoints/PIH/60,39/forecast',
+  'Idaho Falls, ID': 'https://api.weather.gov/gridpoints/PIH/124,74/forecast',
+  'Dubois, ID': 'https://api.weather.gov/gridpoints/PIH/122,107/forecast',
+  'Lima, MT': 'https://api.weather.gov/gridpoints/TFX/39,16/forecast',
+  'Rock Springs, WY': 'https://api.weather.gov/gridpoints/RIW/84,46/forecast',
+  'Wamsutter, WY': 'https://api.weather.gov/gridpoints/RIW/127,46/forecast',
+  'Rawlins, WY': 'https://api.weather.gov/gridpoints/CYS/29,50/forecast',
+  'Grand Junction, CO': 'https://api.weather.gov/gridpoints/GJT/95,102/forecast',
+  'Dove Creek, CO': 'https://api.weather.gov/gridpoints/GJT/77,45/forecast',
+  'Beaver, UT': 'https://api.weather.gov/gridpoints/SLC/60,67/forecast',
+  'St. George, UT': 'https://api.weather.gov/gridpoints/SLC/20,20/forecast',
+  'Carlin, NV': 'https://api.weather.gov/gridpoints/LKN/110,128/forecast',
+  'Salt Lake City, UT': 'https://api.weather.gov/gridpoints/SLC/95,176/forecast'
+};
+
 const ALL = [ORIGIN, ...DEST];
 let map = null;
 let FRAME = null;
@@ -735,7 +752,9 @@ async function weather(){
   const cached = loadWxCache();
   const useCache = !!(cached && cached.length===wxPlaces.length);
   await Promise.all(wxPlaces.map(async p => {
-    const j = useCache ? ((cached.find(c=>c.name===p.name)||{}).j || null) : await nwsForecast(p);
+    const hit = useCache ? (cached.find(c=>c.name===p.name)||{}) : null;
+    const cachedOk = hit && hit.j && hit.j.current && hit.j.current.temperature_2m!=null;
+    const j = cachedOk ? hit.j : await nwsForecast(p);
     const alert = await nwsAlert(p);
     cards.push({p, j, alert});
     paintWx(cards.slice());
@@ -780,45 +799,66 @@ async function nwsAlert(p){
   }catch(e){ return null; }
 }
 async function nwsForecast(p){
-  try{
-    const pt = await fetchT(`https://api.weather.gov/points/${p.lat.toFixed(4)},${p.lon.toFixed(4)}`, 8000, {Accept:'application/geo+json'});
-    const fc = await fetchT(pt.properties.forecast, 8000, {Accept:'application/geo+json'});
-    const periods = (fc.properties.periods||[]).filter(x=>x.isDaytime).slice(0,4);
-    const now = periods[0] || {};
-    const spd = now.windSpeed ? Math.max(...(String(now.windSpeed).match(/\d+/g)||['0']).map(Number)) : 0;
-    let gst = spd, dir = 0;
+  for(let attempt=0; attempt<3; attempt++){
     try{
-      const grid = pt.properties.forecastGridData ? await fetchT(pt.properties.forecastGridData, 8000, {Accept:'application/geo+json'}) : null;
-      const g = (grid && grid.properties) || {};
-      const gspd = Math.round(toMph(firstGrid(g.windSpeed), g.windSpeed && g.windSpeed.uom));
-      const ggst = Math.round(toMph(firstGrid(g.windGust) || firstGrid(g.windSpeed), (g.windGust&&g.windGust.uom) || (g.windSpeed&&g.windSpeed.uom)));
-      dir = Math.round(firstGrid(g.windDirection) || 0);
-      if(ggst) gst = Math.max(gst, ggst);
-    }catch(e){}
-    const gmatch = String(now.detailedForecast||'').match(/gusts?(?: as high as| up to| to)?\s*(\d+)/i);
-    if(gmatch) gst = Math.max(gst, Number(gmatch[1]));
-    return {
-      current:{
-        temperature_2m: now.temperature,
-        relative_humidity_2m: '—',
-        weather_code: codeFromText(now.shortForecast),
-        rain: 0,
-        snowfall: 0,
-        wind_speed_10m: spd,
-        wind_gusts_10m: gst,
-        wind_direction_10m: dir
-      },
-      daily:{
-        time: periods.map(x=>x.startTime.slice(0,10)),
-        temperature_2m_max: periods.map(x=>x.temperature),
-        temperature_2m_min: periods.map(x=>x.temperature),
-        weather_code: periods.map(x=>codeFromText(x.shortForecast)),
-        precipitation_sum: periods.map(()=>0),
-        snowfall_sum: periods.map(()=>0),
-        wind_gusts_10m_max: periods.map(x=>x.windSpeed?parseInt(x.windSpeed,10)||0:0)
+      let pt = null, fc = null;
+      try{
+        pt = await fetchT(`https://api.weather.gov/points/${p.lat.toFixed(4)},${p.lon.toFixed(4)}`, 8000, {Accept:'application/geo+json'});
+        if(pt && pt.properties && pt.properties.forecast){
+          fc = await fetchT(pt.properties.forecast, 8000, {Accept:'application/geo+json'});
+        }
+      }catch(e){}
+      if(!fc || !fc.properties || !((fc.properties.periods||[]).length)){
+        const fallback = NWS_FORECAST[p.name];
+        if(!fallback) throw new Error('no forecast');
+        fc = await fetchT(fallback, 8000, {Accept:'application/geo+json'});
       }
-    };
-  }catch(e){ return null; }
+      const all = (fc && fc.properties && fc.properties.periods) || [];
+      if(!all.length) throw new Error('no periods');
+      const periods = all.filter(x=>x.isDaytime).slice(0,4);
+      const days = periods.length ? periods : all.slice(0,4);
+      const now = (all[0] && all[0].temperature!=null) ? all[0] : (days[0] || {});
+      if(now.temperature==null) throw new Error('no temp');
+      const spd = now.windSpeed ? Math.max(...(String(now.windSpeed).match(/\d+/g)||['0']).map(Number)) : 0;
+      let gst = spd, dir = 0;
+      try{
+        const gridUrl = (pt && pt.properties && pt.properties.forecastGridData) || (NWS_FORECAST[p.name] ? NWS_FORECAST[p.name].replace(/\/forecast$/, '') : null);
+        const grid = gridUrl ? await fetchT(gridUrl, 8000, {Accept:'application/geo+json'}) : null;
+        const g = (grid && grid.properties) || {};
+        const gspd = Math.round(toMph(firstGrid(g.windSpeed), g.windSpeed && g.windSpeed.uom));
+        const ggst = Math.round(toMph(firstGrid(g.windGust) || firstGrid(g.windSpeed), (g.windGust&&g.windGust.uom) || (g.windSpeed&&g.windSpeed.uom)));
+        dir = Math.round(firstGrid(g.windDirection) || 0);
+        if(ggst) gst = Math.max(gst, ggst);
+      }catch(e){}
+      const gmatch = String(now.detailedForecast||'').match(/gusts?(?: as high as| up to| to)?\s*(\d+)/i);
+      if(gmatch) gst = Math.max(gst, Number(gmatch[1]));
+      return {
+        current:{
+          temperature_2m: now.temperature,
+          relative_humidity_2m: '—',
+          weather_code: codeFromText(now.shortForecast),
+          rain: 0,
+          snowfall: 0,
+          wind_speed_10m: spd,
+          wind_gusts_10m: gst,
+          wind_direction_10m: dir
+        },
+        daily:{
+          time: days.map(x=>x.startTime.slice(0,10)),
+          temperature_2m_max: days.map(x=>x.temperature),
+          temperature_2m_min: days.map(x=>x.temperature),
+          weather_code: days.map(x=>codeFromText(x.shortForecast)),
+          precipitation_sum: days.map(()=>0),
+          snowfall_sum: days.map(()=>0),
+          wind_gusts_10m_max: days.map(x=>x.windSpeed?parseInt(x.windSpeed,10)||0:0)
+        }
+      };
+    }catch(e){
+      if(attempt===2) return null;
+      await new Promise(r=>setTimeout(r, 400*(attempt+1)));
+    }
+  }
+  return null;
 }
 function shortName(n){
   return String(n||'').replace(', UT','').replace(', ID','').replace(', MT','').replace(', WY','').replace(', CO','').replace(', NV','');
