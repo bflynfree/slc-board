@@ -57,6 +57,55 @@
     display: grid; grid-template-columns: 1fr auto; gap: 1.5vw 2.5vw; align-items: center;
   }
   .card.closed { border-left-color: #ef5350; background: #2a1212; }
+  .card .windline { color: var(--dim); }
+  .card .wxstatus { font-weight: 700; }
+  .card.flash-yellow {
+    animation: flashY 2s ease-in-out infinite;
+    border-color: #ffb74d;
+    border-left-color: #ffb74d;
+  }
+  .card.flash-both {
+    animation: flashBoth 1.6s ease-in-out infinite;
+    border-color: #ffb74d;
+  }
+  @keyframes flashBoth {
+    0%,100% { background:#3a2e10; box-shadow:0 0 4vw rgba(255,183,77,.65); border-color:#ffb74d; }
+    50% { background:#3a1212; box-shadow:0 0 4.5vw rgba(239,83,80,.75); border-color:#ef5350; }
+  }
+  .card.flash-both .windline { color:#ffe082; font-weight:700; }
+  .card.flash-red {
+    animation: flashR 2.8s ease-in-out infinite;
+    border: 1vw solid #ff1744;
+    border-left-width: 1.25vw;
+    background: #7f1d1d;
+    color: #fff;
+    box-shadow: 0 0 0 0.5vw #ff1744, 0 0 5.5vw 1.5vw rgba(255,23,68,.75);
+  }
+  @keyframes flashR {
+    0%,100% { background:#7f1d1d; box-shadow:0 0 0 0.5vw #ff1744, 0 0 4.5vw 1vw rgba(255,23,68,.6); }
+    50% { background:#991b1b; box-shadow:0 0 0 0.75vw #ff5252, 0 0 7vw 2vw rgba(255,23,68,.95); }
+  }
+  @keyframes flashY {
+    0%,100% { background:#0b1c30; box-shadow:0 0 0 rgba(255,183,77,0); }
+    50% { background:#3a2e10; box-shadow:0 0 4vw rgba(255,183,77,.65); }
+  }
+  .card.flash-yellow .windline { color:#ffcc80; font-weight:700; }
+  .card.flash-red .windline, .card.closed-red .windline,
+  .card.flash-red .wxstatus, .card.closed-red .wxstatus { color:#fff; font-weight:700; }
+  .card.closed-red {
+    background:#7f1d1d;
+    border: 1vw solid #ff1744;
+    border-left-width: 1.25vw;
+    color:#fff;
+    box-shadow: 0 0 0 0.5vw #ff1744, 0 0 5.5vw 1.5vw rgba(255,23,68,.8);
+  }
+  .flash-key {
+    font-size: 3.25vw; color: var(--dim); line-height: 1.4;
+    margin: 0 0 var(--gap); padding: 2.5vw 3vw;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--rad);
+  }
+  .flash-key .y { color:#ffcc80; }
+  .flash-key .r { color:#ef9a9a; }
   .card .name { font-weight: 700; font-size: 6.25vw; line-height: 1.2; }
   .card .temp { font-size: 11vw; font-weight: 800; text-align: right; line-height: 1; }
   .card .meta { grid-column: 1 / -1; font-size: 4.5vw; color: var(--dim); line-height: 1.45; }
@@ -122,6 +171,7 @@
   </details>
 
   <h2 class="secHead">ROUTE WEATHER & DRIVE TIMES</h2>
+  <div class="flash-key" id="flashKey"><span class="y">Yellow: Caution — wind over 35 mph, gusts over 45, or NWS advisory</span><span class="sep"> · </span><span class="r">Red: No LCV — winds 45+, snow/ice, or winter weather advisory</span></div>
   <div class="cards" id="wxGrid"><div class="loadMsg">Loading…</div></div>
 </div>
 
@@ -160,6 +210,23 @@ const CARD_PLACES = [
   DEST.find(d=>d.name==='Beaver, UT'),
   DEST.find(d=>d.name==='St. George, UT')
 ];
+
+const UDOT_RELAY = 'https://udot-relay.bflynfree.workers.dev/';
+const ALL = [ORIGIN, ...DEST];
+const CORRIDORS = [
+  ['Burley, ID', 'Mountain Home, ID'],
+  ['Idaho Falls, ID', 'Dubois, ID', 'Lima, MT'],
+  ['Rock Springs, WY', 'Wamsutter, WY', 'Rawlins, WY'],
+  ['Grand Junction, CO'],
+  ['Dove Creek, CO'],
+  ['Beaver, UT', 'St. George, UT'],
+  ['Carlin, NV']
+];
+const WINTER_RE = /Winter Weather Advisory|Winter Storm Watch|Winter Storm Warning|Blizzard Watch|Blizzard Warning|Ice Storm Watch|Ice Storm Warning/i;
+const WARN_RE = /Severe Thunderstorm Warning|Tornado Warning|High Wind Warning/i;
+const WINTER_STATES = ['UT','ID','MT','WY','CO','NV'];
+const WINTER_CACHE_MS = 15*60*1000;
+let WINTER_CACHE = null;
 
 const NWS_FORECAST = {
   'Mountain Home, ID': 'https://api.weather.gov/gridpoints/BOI/147,61/forecast',
@@ -301,6 +368,170 @@ function codeFromText(t) {
   return '—';
 }
 
+function loadWxCache(){
+  try{
+    const j = JSON.parse(localStorage.getItem('slc-phone-wx-cache-v1')||'null');
+    if(!j || Date.now()-j.ts > 60*60*1000) return null;
+    return j.cards;
+  }catch(e){ return null; }
+}
+function saveWxCache(rows){
+  try{
+    const cards = rows.filter(c => c && c.name && c.wx && c.wx.temp!=null).map(c => ({name:c.name, wx:c.wx}));
+    if(cards.length) localStorage.setItem('slc-phone-wx-cache-v1', JSON.stringify({ts:Date.now(), cards}));
+  }catch(e){}
+}
+
+function milesBetween(a, b){
+  const R = 3958.8;
+  const dLat = (b.lat-a.lat)*Math.PI/180;
+  const dLon = (b.lon-a.lon)*Math.PI/180;
+  const la1 = a.lat*Math.PI/180, la2 = b.lat*Math.PI/180;
+  const h = Math.sin(dLat/2)**2 + Math.cos(la1)*Math.cos(la2)*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function nearCorridor(pt, dest, band){
+  const steps = 12;
+  for(let i=0;i<=steps;i++){
+    const t = i/steps;
+    const p = {lat: ORIGIN.lat + (dest.lat-ORIGIN.lat)*t, lon: ORIGIN.lon + (dest.lon-ORIGIN.lon)*t};
+    if(milesBetween(pt, p) <= band) return true;
+  }
+  return false;
+}
+function loadZoneCache(){ try{ return JSON.parse(localStorage.getItem('slc-zone-cache-v1')||'{}'); }catch(e){ return {}; } }
+function saveZoneCache(z){ try{ localStorage.setItem('slc-zone-cache-v1', JSON.stringify(z)); }catch(e){} }
+async function fetchZonePoly(z){
+  const cache = loadZoneCache();
+  if(cache[z]) return cache[z];
+  const j = await fetchT(`https://api.weather.gov/zones/forecast/${z}`, 8000, {Accept:'application/geo+json'});
+  const c = (j && j.geometry && j.geometry.coordinates) || null;
+  if(c){ cache[z] = c; saveZoneCache(cache); }
+  return c;
+}
+function ringsOf(coords){
+  const out = [];
+  (function walk(n){
+    if(!n || !n.length) return;
+    if(typeof n[0][0] === 'number') out.push(n);
+    else n.forEach(walk);
+  })(coords);
+  return out;
+}
+function pip(lon, lat, ring){
+  let inside = false;
+  for(let i=0, j=ring.length-1; i<ring.length; j=i++){
+    const xi=ring[i][0], yi=ring[i][1], xj=ring[j][0], yj=ring[j][1];
+    if(((yi>lat)!==(yj>lat)) && (lon < (xj-xi)*(lat-yi)/(yj-yi)+xi)) inside = !inside;
+  }
+  return inside;
+}
+function inAnyPoly(lon, lat, polys){
+  for(const c of polys){ for(const ring of ringsOf(c)){ if(pip(lon,lat,ring)) return true; } }
+  return false;
+}
+function corridorSamples(p){
+  const out = [];
+  for(let i=0;i<13;i++){
+    const t=i/12;
+    out.push([ORIGIN.lat+(p.lat-ORIGIN.lat)*t, ORIGIN.lon+(p.lon-ORIGIN.lon)*t]);
+  }
+  return out;
+}
+function featurePolys(f){
+  const g = f && f.geometry;
+  if(g && g.coordinates) return [g.coordinates];
+  return [];
+}
+function paintWinterHits(){
+  const hits = {};
+  const official = {};
+  ALL.forEach(x => { hits[x.name] = null; official[x.name] = null; });
+  if(WINTER_CACHE){
+    for(const a of WINTER_CACHE.alerts){
+      ALL.forEach(x => {
+        const atCity = inAnyPoly(x.lon, x.lat, a.polys);
+        if(atCity && !official[x.name]) official[x.name] = a.event;
+        if(a.winter && !hits[x.name]){
+          const cands = [[x.lat, x.lon]].concat(corridorSamples(x));
+          if(cands.some(pt => inAnyPoly(pt[1], pt[0], a.polys))) hits[x.name] = a.event;
+        }
+      });
+    }
+  }
+  window.WINTER_HITS = hits;
+  window.OFFICIAL_HITS = official;
+  if(LAST_WX.length) paintWx();
+}
+async function loadWinterZones(){
+  try{
+    if(WINTER_CACHE && Date.now()-WINTER_CACHE.ts < WINTER_CACHE_MS){ paintWinterHits(); return; }
+    let cached = null;
+    try{ cached = JSON.parse(localStorage.getItem('slc-phone-alert-cache-v1')||'null'); }catch(e){}
+    if(cached && cached.ts && Date.now()-cached.ts < WINTER_CACHE_MS && cached.alerts){
+      WINTER_CACHE = cached;
+      paintWinterHits();
+      return;
+    }
+    const alerts = [];
+    await Promise.all(WINTER_STATES.map(async st => {
+      try{
+        const j = await fetchT(`https://api.weather.gov/alerts/active?area=${st}`, 8000, {Accept:'application/geo+json'});
+        (j && j.features || []).forEach(f => {
+          const ev = f.properties && f.properties.event;
+          if(!ev) return;
+          const winter = WINTER_RE.test(ev);
+          const warn = WARN_RE.test(ev);
+          if(!winter && !warn) return;
+          const areaDesc = (f.properties && f.properties.areaDesc) || '';
+          if(alerts.some(a=>a.event===ev && a.areaDesc===areaDesc)) return;
+          const polys = featurePolys(f);
+          const zones = ((f.properties && f.properties.geocode)||{}).UGC || [];
+          alerts.push({event:ev, areaDesc, polys, zones, winter:!!winter});
+        });
+      }catch(e){}
+    }));
+    for(const a of alerts){
+      if(a.polys.length) continue;
+      for(const z of a.zones){
+        try{ const c = await fetchZonePoly(z); if(c) a.polys.push(c); }catch(e){}
+      }
+    }
+    WINTER_CACHE = {ts:Date.now(), alerts: alerts.filter(a=>a.polys.length)};
+    try{ localStorage.setItem('slc-phone-alert-cache-v1', JSON.stringify(WINTER_CACHE)); }catch(e){}
+    paintWinterHits();
+  }catch(e){}
+}
+async function loadUdot(){
+  if(!UDOT_RELAY) return;
+  let events = [], passes = [];
+  try{ events = await fetchT(UDOT_RELAY+'?type=event', 12000); }catch(e){}
+  try{ passes = await fetchT(UDOT_RELAY+'?type=mountainpasses', 12000); }catch(e){}
+  const closures = (Array.isArray(events)?events:[]).filter(e => String(e.EventCategory||'').toLowerCase()==='road closure' && e.Latitude && e.Longitude);
+  const closedPasses = (Array.isArray(passes)?passes:[]).filter(p => {
+    const info = p.SeasonalInfo || [];
+    return info.some(s => /closed/i.test(s.SeasonalClosureStatus||'')) && p.Latitude && p.Longitude;
+  });
+  const hits = {};
+  DEST.forEach(d => { hits[d.name] = []; });
+  closures.forEach(e => {
+    const label = e.RoadwayName || e.Name || e.Location || 'Utah closure';
+    const interstate = /\bI[-\s]?\d|\bInterstate\b/i.test(label);
+    const pt = {lat:e.Latitude, lon:e.Longitude};
+    DEST.forEach(d => {
+      if(nearCorridor(pt, d, 25)) hits[d.name].push({label, interstate});
+    });
+  });
+  closedPasses.forEach(p => {
+    const pt = {lat:p.Latitude, lon:p.Longitude};
+    DEST.forEach(d => {
+      if(nearCorridor(pt, d, 30)) hits[d.name].push({label:(p.Name||'Pass')+' closed', interstate:false});
+    });
+  });
+  window.UDOT_HITS = hits;
+  if(LAST_WX.length) paintWx();
+}
+
 async function nwsForecast(p) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -326,6 +557,7 @@ async function nwsForecast(p) {
       return {
         temp: now.temperature, cond: now.shortForecast || '—', short: codeFromText(now.shortForecast),
         wind: spd, gust: gst,
+        snow: 0, ice: 0, vis: 99999,
         periods: days.map(x => ({
           d: new Date(x.startTime).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'America/Denver' }),
           temp: x.temperature, cond: codeFromText(x.shortForecast)
@@ -339,48 +571,144 @@ async function nwsForecast(p) {
   return null;
 }
 
+function paintWx() {
+  const grid = document.getElementById('wxGrid');
+  const key = document.getElementById('flashKey');
+  if (!grid) return;
+  const rows = LAST_WX.slice();
+  if (!rows.length) {
+    grid.innerHTML = '<div class="loadMsg">No cities selected</div>';
+    return;
+  }
+  const built = rows.map(row => {
+    const p = row.p;
+    const wx = row.wx;
+    const eta = row.eta || {};
+    if (!wx || wx.temp == null) return { p, wx:null, eta, spd:0, gst:0, official:'', rw:null };
+    const official = (window.OFFICIAL_HITS && window.OFFICIAL_HITS[p.name]) || '';
+    const rw = {
+      snow: wx.snow || 0,
+      ice: wx.ice || 0,
+      vis: wx.vis == null ? 99999 : wx.vis
+    };
+    return { p, wx, eta, official, rw, spd: Math.round(wx.wind||0), gst: Math.round(wx.gust||0), via:null };
+  });
+  const byName = {};
+  built.forEach(b => { if (b.p) byName[b.p.name] = b; });
+  CORRIDORS.forEach(names => {
+    for (let i = 1; i < names.length; i++) {
+      const near = byName[names[i-1]], far = byName[names[i]];
+      if (!near || !far || !near.wx || !far.wx) continue;
+      const nearRed = near.spd > 45;
+      const nearYellow = !nearRed && (near.spd > 35 || near.gst >= 45 || near.official);
+      if (nearRed || nearYellow) {
+        far.spd = Math.max(far.spd, near.spd);
+        far.gst = Math.max(far.gst, near.gst);
+        if (near.official && !far.official) far.official = near.official;
+        far.via = near.p.name;
+        if (nearRed) {
+          if (!far.rw) far.rw = near.rw || {snow:0,ice:0,vis:99999};
+          else if (near.rw) {
+            far.rw = Object.assign({}, far.rw, {
+              snow: Math.max(far.rw.snow||0, near.rw.snow||0),
+              ice: Math.max(far.rw.ice||0, near.rw.ice||0),
+              vis: Math.min(far.rw.vis==null?99999:far.rw.vis, near.rw.vis==null?99999:near.rw.vis)
+            });
+          }
+        }
+      }
+    }
+  });
+  let html = '';
+  let anyY = false, anyR = false;
+  built.forEach(b => {
+    const p = b.p;
+    const eta = b.eta || {};
+    const name = (p.name || '').replace(/, (UT|ID|MT|WY|CO|NV)$/, '');
+    if (!b.wx) {
+      html += `<div class="card"><div class="name">${name}</div><div class="temp">—</div><div class="meta">Weather unavailable</div></div>`;
+      return;
+    }
+    const wx = b.wx;
+    const nws = !!b.official;
+    const rw = b.rw;
+    const snowIce = rw && ((rw.snow||0)>=0.1 || (rw.ice||0)>=0.01);
+    const lowVis = rw && rw.vis!=null && rw.vis<1000;
+    const windHigh = b.spd>45;
+    const windCaution = !windHigh && (b.spd>35 || b.gst>=45 || nws);
+    const udot = (window.UDOT_HITS && window.UDOT_HITS[p.name]) || [];
+    const interstateClosed = udot.some(h => h.interstate);
+    const winterEvent = (window.WINTER_HITS && window.WINTER_HITS[p.name]) || (b.official && WINTER_RE.test(b.official) ? b.official : null) || null;
+    const noLcv = windHigh || interstateClosed || snowIce || lowVis || !!winterEvent;
+    let flash = '', windLabel = 'Clear';
+    if (noLcv) {
+      flash = 'closed-red';
+      windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : (snowIce ? 'Snow or Ice on Road' : (lowVis ? 'Low Visibility' : 'Winds 45+ No LCV')));
+      anyR = true;
+    } else if (windCaution) {
+      flash = 'flash-yellow';
+      windLabel = 'Caution';
+      anyY = true;
+    } else if (udot.length) {
+      windLabel = 'UDOT: ' + (udot[0].label || udot[0]);
+    }
+    if (eta.closed) flash = (flash + ' closed').trim();
+    const drive = p.name === ORIGIN.name ? 'Origin' : `${shortTime(eta.duration)} · ${fmtMi(eta.distance)}`;
+    const note = eta.closed ? ' · Road closed?' : (eta.via ? ` · ${eta.via}` : '');
+    const cond = wx.short || '—';
+    const icon = weatherIcon(cond);
+    const wind = `Wind ${b.spd} · Gust ${b.gst}`;
+    let fcHtml = '';
+    if (wx.periods && wx.periods.length) {
+      fcHtml = '<div class="fc">' + wx.periods.map(x => `<div><div class="d">${x.d}</div>${weatherIcon(x.cond)}<div>${x.temp}°</div></div>`).join('') + '</div>';
+    }
+    const statusLine = windLabel !== 'Clear' ? `<div class="wxstatus">${windLabel}</div>` : '';
+    html += `<div class="card ${flash}">
+      <div class="name">${name}</div>
+      <div class="temp">${wx.temp}°</div>
+      <div class="meta">
+        <span class="drive">${drive}</span><span class="note">${note}</span><br>
+        ${icon} ${cond} · <span class="windline">${wind}</span>
+        ${statusLine}
+        ${fcHtml}
+      </div>
+    </div>`;
+  });
+  grid.innerHTML = html;
+  if (key) {
+    key.classList.toggle('show-y', anyY);
+    key.classList.toggle('show-r', anyR);
+  }
+}
+
 async function loadWeather() {
   const grid = document.getElementById('wxGrid');
-  grid.innerHTML = '';
   const status = document.getElementById('status');
   const selected = getSelectedCities();
   const places = CARD_PLACES.filter(p => selected.includes(p.name));
   if (!places.length) {
-    grid.innerHTML = '<div style="color:var(--dim);padding:8px;grid-column:1/-1">No cities selected</div>';
+    LAST_WX = [];
+    grid.innerHTML = '<div class="loadMsg">No cities selected</div>';
     status.textContent = 'No cities selected';
     return;
   }
   status.textContent = 'Updating routes & weather…';
   await loadRoutes();
-  let done = 0;
-  for (const p of places) {
-    const wx = await nwsForecast(p);
+  const cached = loadWxCache() || [];
+  const rows = await Promise.all(places.map(async p => {
+    const hit = cached.find(c => c.name === p.name);
+    const cachedOk = hit && hit.wx && hit.wx.temp != null;
+    const wx = cachedOk ? hit.wx : await nwsForecast(p);
     const eta = LAST_ETA.find(e => e.name === p.name) || {};
-    const card = document.createElement('div');
-    card.className = 'card' + (eta.closed ? ' closed' : '');
-    const name = (p.name || '').replace(/, (UT|ID|MT|WY|CO|NV)$/, '');
-    const drive = p.name === ORIGIN.name ? 'Origin' : `${shortTime(eta.duration)} · ${fmtMi(eta.distance)}`;
-    const note = eta.closed ? ' · Road closed?' : (eta.via ? ` · ${eta.via}` : '');
-    const temp = wx ? `${wx.temp}°` : '—';
-    const cond = wx ? wx.short : '—';
-    const icon = weatherIcon(cond);
-    const wind = wx ? `Wind ${wx.wind} · Gust ${wx.gust}` : '';
-    let fcHtml = '';
-    if (wx?.periods?.length) {
-      fcHtml = '<div class="fc">' + wx.periods.map(x => `<div><div class="d">${x.d}</div>${weatherIcon(x.cond)}<div>${x.temp}°</div></div>`).join('') + '</div>';
-    }
-    card.innerHTML = `
-      <div class="name">${name}</div>
-      <div class="temp">${temp}</div>
-      <div class="meta">
-        <span class="drive">${drive}</span><span class="note">${note}</span><br>
-        ${icon} ${cond} · <span class="wind">${wind}</span>
-        ${fcHtml}
-      </div>`;
-    grid.appendChild(card);
-    done++;
-    status.textContent = `Loaded ${done}/${places.length}`;
-  }
+    return { p, name: p.name, wx, eta };
+  }));
+  LAST_WX = rows;
+  if (rows.some(c => c.wx && c.wx.temp != null)) saveWxCache(rows);
+  paintWx();
+  status.textContent = 'Checking road alerts…';
+  try { await loadUdot(); } catch (e) {}
+  try { await loadWinterZones(); } catch (e) {}
+  paintWx();
   status.textContent = 'Updated ' + new Date().toLocaleTimeString('en-US', { timeZone: 'America/Denver', hour: 'numeric', minute: '2-digit' }) + ' MST';
 }
 
