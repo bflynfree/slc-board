@@ -99,6 +99,15 @@
     color:#fff;
     box-shadow: 0 0 0 0.5vw #ff1744, 0 0 5.5vw 1.5vw rgba(255,23,68,.8);
   }
+  .card.alertcard { display: block; }
+  .alertcard .ah { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; font-size: 5vw; letter-spacing: .06em; color: #fff; }
+  .alertcard .ct { font-weight: 700; color: #ffe082; }
+  .alertcard .at { font-size: 8vw; font-weight: 900; color: #fff; line-height: 1.1; margin-top: 1vw; }
+  .alertcard .al { font-size: 5.5vw; font-weight: 700; color: #ffe082; margin-top: 1vw; }
+  .alertcard .am { font-size: 4.5vw; color: #eaf6ff; line-height: 1.4; margin-top: 1.5vw; }
+  .alertcard .src { font-size: 3.5vw; color: var(--dim); margin-top: 2vw; }
+  .card.alert-red { background: #7f1d1d; border: 1vw solid #ff1744; border-left-width: 1.25vw; color: #fff; box-shadow: 0 0 0 0.5vw #ff1744, 0 0 5.5vw 1.5vw rgba(255,23,68,.8); }
+  .card.alert-yellow { background: #3a2e10; border: 0.75vw solid #ffb74d; box-shadow: 0 0 4vw rgba(255,183,77,.65); }
   .flash-key {
     font-size: 3.25vw; color: var(--dim); line-height: 1.4;
     margin: 0 0 var(--gap); padding: 2.5vw 3vw;
@@ -502,6 +511,80 @@ async function loadWinterZones(){
     paintWinterHits();
   }catch(e){}
 }
+// ---- Out-of-state alert card: rotates through data.json alerts[] ----
+let ALERTS = [], ALERT_IDX = 0, ALERT_SLC = '';
+const ALERT_BASE = 'card';
+function escH(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function alertTime(a){ if(!a.time) return ''; try{ return new Date(a.time).toLocaleTimeString('en-US',{timeZone:'America/Denver',hour:'numeric',minute:'2-digit'}); }catch(e){ return ''; } }
+function alertParts(slcLine){
+  if(!ALERTS.length){
+    return {cls:'alert-none', html:'<div class="ah"><span>ALERTS</span><span class="ct">0</span></div><div class="at">No out-of-state alerts</div>' + (slcLine ? '<div class="am">' + escH(slcLine) + '</div>' : '')};
+  }
+  const k = ALERT_IDX % ALERTS.length;
+  const a = ALERTS[k];
+  const kind = a.closed ? 'CLOSED' : (a.type === 'closure' ? 'BLOCKED' : 'WEATHER');
+  const t = alertTime(a);
+  return {cls: a.type === 'closure' ? 'alert-red' : 'alert-yellow', html:
+    '<div class="ah"><span>' + escH(a.state + (a.road ? ' · ' + a.road : '')) + '</span><span class="ct">' + (k+1) + '/' + ALERTS.length + '</span></div>' +
+    '<div class="at">' + kind + '</div>' +
+    (a.loc ? '<div class="al">' + escH(a.loc) + '</div>' : '') +
+    '<div class="am">' + escH(a.msg) + '</div>' +
+    '<div class="src">' + (a.src === 'sign' ? 'UDOT sign' : 'UDOT alert') + (t ? ' · ' + t : '') + '</div>'};
+}
+function rotateAlert(){
+  if(ALERTS.length > 1) ALERT_IDX = (ALERT_IDX + 1) % ALERTS.length;
+  const el = document.getElementById('alertCard');
+  if(!el) return;
+  const ap = alertParts(ALERT_SLC);
+  el.className = ALERT_BASE + ' alertcard ' + ap.cls;
+  el.innerHTML = ap.html;
+}
+setInterval(rotateAlert, 7000);
+function addAlertMarkers(group, alerts){
+  (alerts||[]).forEach(a => {
+    if(a.lat == null || a.lon == null) return;
+    const color = a.type === 'closure' ? '#ef5350' : '#ffb74d';
+    L.circleMarker([a.lat, a.lon], {radius:7, color:'#fff', fillColor:color, fillOpacity:.95, weight:2})
+      .bindTooltip(escH(a.state + ' ' + (a.road||'') + (a.loc ? ' · ' + a.loc : '') + ': ' + a.msg), {direction:'top'})
+      .addTo(group);
+  });
+}
+// ---- end alert card ----
+
+// ---- Shared data.json (built by GitHub Actions every ~15 min) ----
+let DATA = null, DATA_GEN = 0, udotLayer = null, LAST_HEAVY = 0;
+const DATA_MAX_AGE = 45*60*1000;
+async function loadData(){
+  try{
+    const res = await fetch('data.json?v=' + Math.floor(Date.now()/240000), {cache:'no-store'});
+    if(!res.ok) return null;
+    const d = await res.json();
+    if(!d || !d.cards || !d.cards.length || !d.generatedMs || (Date.now()-d.generatedMs) > DATA_MAX_AGE) return null;
+    return d;
+  }catch(e){ return null; }
+}
+function drawClosures(list, alerts){
+  if(!map || typeof L === 'undefined') return;
+  if(udotLayer){ try{ map.removeLayer(udotLayer); }catch(e){} }
+  udotLayer = L.layerGroup();
+  (list||[]).forEach(c => {
+    const color = c.interstate ? '#ef5350' : '#ffb74d';
+    L.circleMarker([c.lat, c.lon], {radius:c.interstate?7:6, color, fillColor:color, fillOpacity:.85, weight:1})
+      .bindTooltip((c.label||'Road closure')+' · UDOT', {direction:'top'})
+      .addTo(udotLayer);
+  });
+  addAlertMarkers(udotLayer, alerts);
+  udotLayer.addTo(map);
+}
+const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+function wxFromCard(c){
+  return {
+    temp:c.t, cond:c.s || '—', short:codeFromText(c.s), wind:c.w, gust:c.g, snow:0, ice:0, vis:99999,
+    periods:(c.days||[]).map(x => ({d: DOW[new Date(x.t+'T12:00:00').getDay()], temp:x.hi, cond:codeFromText(x.s)}))
+  };
+}
+// ---- end shared data ----
+
 async function loadUdot(){
   if(!UDOT_RELAY) return;
   let events = [], passes = [];
@@ -529,6 +612,7 @@ async function loadUdot(){
     });
   });
   window.UDOT_HITS = hits;
+  try{ drawClosures(closures.map(e => ({lat:e.Latitude, lon:e.Longitude, interstate:/\bI[-\s]?\d|\bInterstate\b/i.test(String(e.RoadwayName||e.Name||e.Location||'')), label:e.RoadwayName||e.Name||e.Location||'Road closure'})).concat(closedPasses.map(p => ({lat:p.Latitude, lon:p.Longitude, interstate:false, label:(p.Name||'Pass')+' closed'})))); }catch(e){}
   if(LAST_WX.length) paintWx();
 }
 
@@ -585,6 +669,7 @@ function paintWx() {
     const wx = row.wx;
     const eta = row.eta || {};
     if (!wx || wx.temp == null) return { p, wx:null, eta, spd:0, gst:0, official:'', rw:null };
+    if (row.d) return { p, wx, eta, official:'', rw:null, spd: row.d.spd, gst: row.d.gst, via:null, fixed:{status:row.d.status, label:row.d.label} };
     const official = (window.OFFICIAL_HITS && window.OFFICIAL_HITS[p.name]) || '';
     const rw = {
       snow: wx.snow || 0,
@@ -598,7 +683,7 @@ function paintWx() {
   CORRIDORS.forEach(names => {
     for (let i = 1; i < names.length; i++) {
       const near = byName[names[i-1]], far = byName[names[i]];
-      if (!near || !far || !near.wx || !far.wx) continue;
+      if (!near || !far || !near.wx || !far.wx || near.fixed || far.fixed) continue;
       const nearRed = near.spd > 45;
       const nearYellow = !nearRed && (near.spd > 35 || near.gst >= 45 || near.official);
       if (nearRed || nearYellow) {
@@ -625,6 +710,12 @@ function paintWx() {
     const p = b.p;
     const eta = b.eta || {};
     const name = (p.name || '').replace(/, (UT|ID|MT|WY|CO|NV)$/, '');
+    if (p.name === ORIGIN.name) {
+      ALERT_SLC = b.wx ? ('SLC ' + b.wx.temp + '° ' + (b.wx.cond || '')) : '';
+      const ap = alertParts(ALERT_SLC);
+      html += '<div id="alertCard" class="card alertcard ' + ap.cls + '">' + ap.html + '</div>';
+      return;
+    }
     if (!b.wx) {
       html += `<div class="card"><div class="name">${name}</div><div class="temp">—</div><div class="meta">Weather unavailable</div></div>`;
       return;
@@ -639,7 +730,11 @@ function paintWx() {
     const winterEvent = (window.WINTER_HITS && window.WINTER_HITS[p.name]) || (b.official && WINTER_RE.test(b.official) ? b.official : null) || null;
     const noLcv = windHigh || interstateClosed || !!winterEvent;
     let flash = '', windLabel = 'Clear';
-    if (noLcv) {
+    if (b.fixed) {
+      windLabel = b.fixed.label;
+      if (b.fixed.status === 'red') { flash = 'closed-red'; anyR = true; }
+      else if (b.fixed.status === 'yellow') { flash = 'flash-yellow'; anyY = true; }
+    } else if (noLcv) {
       flash = 'closed-red';
       windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : 'Winds 45+ No LCV');
       anyR = true;
@@ -679,17 +774,36 @@ function paintWx() {
   }
 }
 
-async function loadWeather() {
+async function loadWeather(fromTimer) {
   const grid = document.getElementById('wxGrid');
   const status = document.getElementById('status');
   const selected = getSelectedCities();
-  const places = CARD_PLACES.filter(p => selected.includes(p.name));
+  const places = CARD_PLACES.filter(p => p.name === ORIGIN.name || selected.includes(p.name));
   if (!places.length) {
     LAST_WX = [];
     grid.innerHTML = '<div class="loadMsg">No cities selected</div>';
     status.textContent = 'No cities selected';
     return;
   }
+  if (!fromTimer) status.textContent = 'Updating routes & weather…';
+  const D = await loadData();
+  if (fromTimer && D && D.generatedMs === DATA_GEN && LAST_WX.length) return;
+  if (fromTimer && !D && LAST_WX.length && Date.now() - LAST_HEAVY < 14 * 60 * 1000) return;
+  if (D) {
+    DATA = D; DATA_GEN = D.generatedMs;
+    LAST_WX = places.map(p => {
+      const c = D.cards.find(x => x.name === p.name);
+      return { p, name: p.name, wx: (c && c.ok) ? wxFromCard(c) : null, eta: (c && c.eta) ? Object.assign({}, c.eta) : {}, d: (c && c.ok) ? c : null };
+    });
+    ALERTS = D.alerts || [];
+    if (ALERT_IDX >= ALERTS.length) ALERT_IDX = 0;
+    paintWx();
+    drawClosures(D.closures, D.alerts);
+    status.textContent = 'Updated ' + new Date(D.generatedMs).toLocaleTimeString('en-US', { timeZone: 'America/Denver', hour: 'numeric', minute: '2-digit' }) + ' MST';
+    return;
+  }
+  DATA = null; ALERTS = [];
+  LAST_HEAVY = Date.now();
   status.textContent = 'Updating routes & weather…';
   await loadRoutes();
   const cached = loadWxCache() || [];
@@ -725,7 +839,7 @@ function buildCityFilter() {
   if (!box) return;
   const selected = new Set(getSelectedCities());
   box.innerHTML = '';
-  CARD_PLACES.forEach(p => {
+  CARD_PLACES.filter(p => p.name !== ORIGIN.name).forEach(p => {
     const label = document.createElement('label');
     label.style.display = 'flex';
     label.style.alignItems = 'center';
@@ -869,7 +983,7 @@ setInterval(loadJoke, 30 * 60 * 1000);
 buildCityFilter();
 initMap();
 loadWeather();
-setInterval(loadWeather, 15 * 60 * 1000);
+setInterval(function(){ loadWeather(true); }, 4 * 60 * 1000);
 </script>
 </body>
 </html>

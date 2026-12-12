@@ -232,6 +232,15 @@
   .wx .windline{font-size:clamp(11px,1.3vh,16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .wx .gust{font-weight:800;color:#fff}
   .wx .status{font-size:clamp(10px,1.2vh,14px);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wx.alertcard{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:2px;padding:5px 7px}
+  .alertcard .ah{display:flex;justify-content:space-between;align-items:baseline;font-family:Orbitron,sans-serif;font-weight:800;font-size:clamp(11px,1.3vh,16px);letter-spacing:.06em;color:#fff}
+  .alertcard .ct{font-family:Roboto,sans-serif;font-weight:700;color:#ffe082}
+  .alertcard .at{font-size:clamp(15px,2.2vh,28px);font-weight:900;color:#fff;line-height:1.05}
+  .alertcard .al{font-size:clamp(12px,1.5vh,19px);font-weight:700;color:#ffe082;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .alertcard .am{font-size:clamp(10px,1.3vh,16px);color:#eaf6ff;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;min-height:0}
+  .alertcard .src{font-size:clamp(9px,1.1vh,13px);color:var(--dim);margin-top:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wx.alert-red{background:#7f1d1d;border:4px solid #ff1744;color:#fff;box-shadow:0 0 0 2px #ff1744,0 0 22px 6px rgba(255,23,68,.8)}
+  .wx.alert-yellow{background:#3a2e10;border:3px solid #ffb74d;box-shadow:0 0 16px rgba(255,183,77,.65)}
   .fc{grid-area:fc;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding-top:2px;min-width:0;align-self:end}
   .fc > div{text-align:center;min-width:0;overflow:hidden}
   .fc .d{color:var(--ice);font-weight:700;font-size:clamp(10px,1.2vh,15px);white-space:nowrap}
@@ -927,6 +936,11 @@ function paintWx(cards){
     }
   });
   const html = built.map((b,i)=>{
+    if(b.p && b.p.name===ORIGIN.name){
+      ALERT_SLC = b.j ? ('SLC ' + Math.round(b.j.current.temperature_2m) + '° ' + wmo(b.j.current.weather_code)) : '';
+      const ap = alertParts(ALERT_SLC);
+      return '<div id="alertCard" class="wx alertcard ' + ap.cls + '" style="grid-column:' + (i<5?1:i-4) + ';grid-row:' + (i<5?i+1:6) + '">' + ap.html + '</div>';
+    }
     if(!b.j) return `<div class="wx"><div class="name">${b.p.name}<\/div><div class="windline">—<\/div><\/div>`;
     const c=b.j.current;
     const hot = c.temperature_2m>=95;
@@ -1232,23 +1246,129 @@ function showUpsFacts(){
   el.textContent = UPS_FACTS[upsIdx];
 }
 
+// ---- Out-of-state alert card: rotates through data.json alerts[] ----
+let ALERTS = [], ALERT_IDX = 0, ALERT_SLC = '';
+const ALERT_BASE = 'wx';
+function escH(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function alertTime(a){ if(!a.time) return ''; try{ return new Date(a.time).toLocaleTimeString('en-US',{timeZone:'America/Denver',hour:'numeric',minute:'2-digit'}); }catch(e){ return ''; } }
+function alertParts(slcLine){
+  if(!ALERTS.length){
+    return {cls:'alert-none', html:'<div class="ah"><span>ALERTS</span><span class="ct">0</span></div><div class="at">No out-of-state alerts</div>' + (slcLine ? '<div class="am">' + escH(slcLine) + '</div>' : '')};
+  }
+  const k = ALERT_IDX % ALERTS.length;
+  const a = ALERTS[k];
+  const kind = a.closed ? 'CLOSED' : (a.type === 'closure' ? 'BLOCKED' : 'WEATHER');
+  const t = alertTime(a);
+  return {cls: a.type === 'closure' ? 'alert-red' : 'alert-yellow', html:
+    '<div class="ah"><span>' + escH(a.state + (a.road ? ' · ' + a.road : '')) + '</span><span class="ct">' + (k+1) + '/' + ALERTS.length + '</span></div>' +
+    '<div class="at">' + kind + '</div>' +
+    (a.loc ? '<div class="al">' + escH(a.loc) + '</div>' : '') +
+    '<div class="am">' + escH(a.msg) + '</div>' +
+    '<div class="src">' + (a.src === 'sign' ? 'UDOT sign' : 'UDOT alert') + (t ? ' · ' + t : '') + '</div>'};
+}
+function rotateAlert(){
+  if(ALERTS.length > 1) ALERT_IDX = (ALERT_IDX + 1) % ALERTS.length;
+  const el = document.getElementById('alertCard');
+  if(!el) return;
+  const ap = alertParts(ALERT_SLC);
+  el.className = ALERT_BASE + ' alertcard ' + ap.cls;
+  el.innerHTML = ap.html;
+}
+setInterval(rotateAlert, 7000);
+function addAlertMarkers(group, alerts){
+  (alerts||[]).forEach(a => {
+    if(a.lat == null || a.lon == null) return;
+    const color = a.type === 'closure' ? '#ef5350' : '#ffb74d';
+    L.circleMarker([a.lat, a.lon], {radius:7, color:'#fff', fillColor:color, fillOpacity:.95, weight:2})
+      .bindTooltip(escH(a.state + ' ' + (a.road||'') + (a.loc ? ' · ' + a.loc : '') + ': ' + a.msg), {direction:'top'})
+      .addTo(group);
+  });
+}
+// ---- end alert card ----
+
+// ---- Shared data.json (built by GitHub Actions every ~15 min) ----
+let DATA = null, DATA_GEN = 0;
+const DATA_MAX_AGE = 45*60*1000;
+async function loadData(){
+  try{
+    const res = await fetch('data.json?v=' + Math.floor(Date.now()/240000), {cache:'no-store'});
+    if(!res.ok) return null;
+    const d = await res.json();
+    if(!d || !d.cards || !d.cards.length || !d.generatedMs || (Date.now()-d.generatedMs) > DATA_MAX_AGE) return null;
+    return d;
+  }catch(e){ return null; }
+}
+function drawClosures(list, alerts){
+  if(!map || typeof L === 'undefined') return;
+  if(udotLayer){ try{ map.removeLayer(udotLayer); }catch(e){} }
+  udotLayer = L.layerGroup();
+  (list||[]).forEach(c => {
+    const color = c.interstate ? '#ef5350' : '#ffb74d';
+    L.circleMarker([c.lat, c.lon], {radius:c.interstate?7:6, color, fillColor:color, fillOpacity:.85, weight:1})
+      .bindTooltip((c.label||'Road closure')+' · UDOT', {direction:'top'})
+      .addTo(udotLayer);
+  });
+  addAlertMarkers(udotLayer, alerts);
+  udotLayer.addTo(map);
+}
+function hydrateData(D){
+  DATA = D; DATA_GEN = D.generatedMs;
+  const cards = D.cards.map(c => {
+    const p = CARD_PLACES.find(x => x.name === c.name);
+    if(!c.ok) return {p, j:null, alert:null};
+    const days = c.days || [];
+    return {p, alert:c.alert||null, j:{
+      current:{temperature_2m:c.t, relative_humidity_2m:'—', weather_code:codeFromText(c.s), rain:0, snowfall:0, wind_speed_10m:c.w, wind_gusts_10m:c.g, wind_direction_10m:c.dir||0},
+      daily:{time:days.map(x=>x.t), temperature_2m_max:days.map(x=>x.hi), temperature_2m_min:days.map(x=>x.hi), weather_code:days.map(x=>codeFromText(x.s)), precipitation_sum:days.map(()=>0), snowfall_sum:days.map(()=>0), wind_gusts_10m_max:days.map(()=>0)}
+    }};
+  });
+  Object.keys(ROUTE_WIND).forEach(k => { delete ROUTE_WIND[k]; });
+  Object.assign(ROUTE_WIND, D.routeWind||{});
+  ROUTE_PTS = D.routePts||{};
+  window.UDOT_HITS = D.udotHits||{};
+  window.WINTER_HITS = D.winterHits||{};
+  LAST_ETA = (D.eta||[]).map(e => { const d = DEST.find(x => x.name===e.name) || {}; return {...d, ...e, i: DEST.findIndex(x => x.name===e.name)+1}; });
+  LAST_WX = cards;
+  ALERTS = D.alerts || [];
+  if(ALERT_IDX >= ALERTS.length) ALERT_IDX = 0;
+  paintWx(cards);
+  drawClosures(D.closures, D.alerts);
+}
+async function refreshData(){
+  const D = await loadData();
+  if(D && D.generatedMs !== DATA_GEN){
+    hydrateData(D);
+    try{ await loadWindArrows(); }catch(e){}
+    const st = document.getElementById('status');
+    if(st) st.textContent = 'Updated '+utahTime(new Date(D.generatedMs), false);
+  }
+}
+// ---- end shared data ----
+
 async function refreshAll(){
   const status = document.getElementById('status');
   if(status) status.textContent = ' Updating…';
-  try{ await Promise.all([
-    routes().catch(()=>paintFallbackTimes()),
-    weather().catch(()=>{}),
-  ]); }catch(e){}
-  try{ await loadRouteWinds(); }catch(e){}
+  const D = await loadData();
+  if(D){ try{ hydrateData(D); }catch(e){ console.error(e); } }
+  else{
+    DATA = null; ALERTS = [];
+    try{ await Promise.all([
+      routes().catch(()=>paintFallbackTimes()),
+      weather().catch(()=>{}),
+    ]); }catch(e){}
+    try{ await loadRouteWinds(); }catch(e){}
+  }
   try{ await loadRadar(); }catch(e){}
   try{ await loadJoke(); }catch(e){}
   try{ showTeamster(); }catch(e){}
   try{ showUnionStrong(); }catch(e){}
   try{ showUpsFacts(); }catch(e){}
   try{ await loadWindArrows(); }catch(e){}
-  try{ await loadUdot(); }catch(e){}
-  try{ await loadWinterZones(); }catch(e){}
-  const when = utahTime(new Date(), false);
+  if(!D){
+    try{ await loadUdot(); }catch(e){}
+    try{ await loadWinterZones(); }catch(e){}
+  }
+  const when = utahTime(D ? new Date(D.generatedMs) : new Date(), false);
   if(status) status.textContent = 'Updated '+when;
 }
 
@@ -1453,6 +1573,7 @@ async function loadUdot(){
   paintFallbackTimes();
   await refreshAll();
   setInterval(refreshAll, 15*60*1000);
+  setInterval(function(){ refreshData().catch(function(){}); }, 4*60*1000);
   setInterval(function(){ location.replace(location.pathname + '?v=' + Date.now()); }, 60*60*1000);
 })();
 (function burnProtect(){
