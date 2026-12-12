@@ -313,7 +313,7 @@
   </div>
   <footer>
     <span class="left"><span class="credit">Maintained by <b>Austin Platt</b></span><span id="status"></span></span>
-    <span class="flash-key" id="flashKey"><span class="y" id="flashY">Caution Wind over 35 mph, gusts over 45 mph or other NWS Advisory</span><span class="sep" id="flashSep"> · </span><span class="r" id="flashR">No LCV — Winds 45+, Snow/Ice, or Winter Weather Advisory in Effect</span></span>
+    <span class="flash-key" id="flashKey"><span class="y" id="flashY">Caution Wind over 35 mph, gusts over 45 mph or other NWS Advisory</span><span class="sep" id="flashSep"> · </span><span class="r" id="flashR">No LCV — Winds 45+, Interstate Closed, or Winter Weather Advisory/Warning in Effect</span></span>
     <span class="forecast-tag">Forecast</span>
   </footer>
 </div>
@@ -932,8 +932,6 @@ function paintWx(cards){
     const hot = c.temperature_2m>=95;
     const rw = b.rw;
     const nws = !!b.official;
-    const snowIce = rw && ((rw.snow||0)>=0.1 || (rw.ice||0)>=0.01);
-    const lowVis = rw && rw.vis!=null && rw.vis<1000;
     const windHigh = b.spd>45;
     const windCaution = !windHigh && (b.spd>35 || b.gst>=45 || nws);
     const windAdv = windHigh;
@@ -946,10 +944,10 @@ function paintWx(cards){
     const udot = (window.UDOT_HITS && window.UDOT_HITS[b.p.name]) || [];
     const interstateClosed = udot.some(h => h.interstate);
     const winterEvent = (window.WINTER_HITS && window.WINTER_HITS[b.p.name]) || (b.official && WINTER_RE.test(b.official) ? b.official : null) || null;
-    const noLcv = windHigh || interstateClosed || snowIce || lowVis || !!winterEvent;
+    const noLcv = windHigh || interstateClosed || !!winterEvent;
     if(noLcv){
       flash='closed-red';
-      windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : (snowIce ? 'Snow or Ice on Road' : (lowVis ? 'Low Visibility' : 'Winds 45+ No LCV')));
+      windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : 'Winds 45+ No LCV');
     }
     else if(windCaution){ flash='flash-yellow'; windLabel = 'Caution'; }
     else if(udot.length) windLabel = 'UDOT: ' + (udot[0].label||udot[0]);

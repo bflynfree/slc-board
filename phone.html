@@ -171,7 +171,7 @@
   </details>
 
   <h2 class="secHead">ROUTE WEATHER & DRIVE TIMES</h2>
-  <div class="flash-key" id="flashKey"><span class="y">Yellow: Caution — wind over 35 mph, gusts over 45, or NWS advisory</span><span class="sep"> · </span><span class="r">Red: No LCV — winds 45+, snow/ice, or winter weather advisory</span></div>
+  <div class="flash-key" id="flashKey"><span class="y">Yellow: Caution — wind over 35 mph, gusts over 45, or NWS advisory</span><span class="sep"> · </span><span class="r">Red: No LCV — winds 45+, interstate closed, or winter weather advisory/warning</span></div>
   <div class="cards" id="wxGrid"><div class="loadMsg">Loading…</div></div>
 </div>
 
@@ -632,18 +632,16 @@ function paintWx() {
     const wx = b.wx;
     const nws = !!b.official;
     const rw = b.rw;
-    const snowIce = rw && ((rw.snow||0)>=0.1 || (rw.ice||0)>=0.01);
-    const lowVis = rw && rw.vis!=null && rw.vis<1000;
     const windHigh = b.spd>45;
     const windCaution = !windHigh && (b.spd>35 || b.gst>=45 || nws);
     const udot = (window.UDOT_HITS && window.UDOT_HITS[p.name]) || [];
     const interstateClosed = udot.some(h => h.interstate);
     const winterEvent = (window.WINTER_HITS && window.WINTER_HITS[p.name]) || (b.official && WINTER_RE.test(b.official) ? b.official : null) || null;
-    const noLcv = windHigh || interstateClosed || snowIce || lowVis || !!winterEvent;
+    const noLcv = windHigh || interstateClosed || !!winterEvent;
     let flash = '', windLabel = 'Clear';
     if (noLcv) {
       flash = 'closed-red';
-      windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : (snowIce ? 'Snow or Ice on Road' : (lowVis ? 'Low Visibility' : 'Winds 45+ No LCV')));
+      windLabel = interstateClosed ? 'Interstate Closed' : (winterEvent ? winterEvent : 'Winds 45+ No LCV');
       anyR = true;
     } else if (windCaution) {
       flash = 'flash-yellow';
